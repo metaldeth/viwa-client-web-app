@@ -1,5 +1,16 @@
 export type OtpChannel = 'FLASHCALL' | 'SMS';
 
+export type CodeEntryPhase = 'ready' | 'pending' | 'failed';
+
+/** How long send-code and check-code wait before the screen reports a dead request. */
+export const AUTH_REQUEST_TIMEOUT_MS = 15_000;
+
+export const AUTH_OFFLINE_MESSAGE = 'Нет интернета. Проверьте связь и повторите.';
+
+export const AUTH_TRANSPORT_MESSAGE = 'Нет связи с сервером. Проверьте интернет и повторите.';
+
+const TRANSPORT_ERROR_CODES = new Set(['ECONNABORTED', 'ERR_NETWORK', 'ETIMEDOUT', 'ERR_CANCELED']);
+
 export type SendCodeApiError = {
   code?: string;
   message?: string;
@@ -30,8 +41,27 @@ export function parseSendCodeApiError(error: unknown): SendCodeApiError {
   return { message: 'Не удалось отправить код' };
 }
 
+export function isAuthTransportError(error: unknown): boolean {
+  const parsed = parseSendCodeApiError(error);
+
+  if (parsed.code && TRANSPORT_ERROR_CODES.has(parsed.code)) {
+    return true;
+  }
+
+  if (parsed.status == null && (parsed.code == null || parsed.code === 'undefined')) {
+    const message = parsed.message?.toLowerCase() ?? '';
+    return message.includes('network') || message.includes('timeout');
+  }
+
+  return false;
+}
+
 export function getSendCodeErrorMessage(error: unknown): string {
   const parsed = parseSendCodeApiError(error);
+
+  if (isAuthTransportError(error)) {
+    return AUTH_TRANSPORT_MESSAGE;
+  }
 
   if (parsed.code === 'DAILY_LIMIT') {
     return 'Превышен лимит: не более 5 запросов кода в сутки. Попробуйте завтра.';
@@ -73,7 +103,15 @@ export function buildSmsAuthRelativePath(
   return buildSmsAuthPath(cooldownSeconds, phone, channel);
 }
 
-export function getCodeEntryTitle(channel: OtpChannel): string {
+export function getCodeEntryTitle(channel: OtpChannel, phase: CodeEntryPhase = 'ready'): string {
+  if (phase === 'pending') {
+    return 'Отправляем запрос';
+  }
+
+  if (phase === 'failed') {
+    return 'Запрос не ушёл';
+  }
+
   if (channel === 'SMS') {
     return 'Введите код из SMS';
   }

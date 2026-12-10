@@ -14,6 +14,9 @@ export type ClientDiagEntry = {
 const SESSION_KEY = 'viwa/clientDiagSession';
 const MAX_QUEUE = 80;
 const FLUSH_MS = 2000;
+const DIAG_RETRY_MS = 10_000;
+const DIAG_RETRY_LIMIT = 5;
+const DIAG_REQUEST_TIMEOUT_MS = 8_000;
 const DIAG_PATH = '/public/client-diag-logs';
 
 const REDACT_KEYS = new Set([
@@ -29,6 +32,7 @@ const REDACT_KEYS = new Set([
 
 let queue: ClientDiagEntry[] = [];
 let flushTimer: number | null = null;
+let diagRetryCount = 0;
 let installed = false;
 
 export function maskPhoneForDiag(value: string): string {
@@ -109,7 +113,7 @@ export function clientDiag(
   scheduleFlush();
 }
 
-function scheduleFlush(): void {
+function scheduleFlush(delay = FLUSH_MS): void {
   if (!installed || typeof window === 'undefined' || flushTimer != null) {
     return;
   }
@@ -117,7 +121,7 @@ function scheduleFlush(): void {
   flushTimer = window.setTimeout(() => {
     flushTimer = null;
     void flushClientDiag();
-  }, FLUSH_MS);
+  }, delay);
 }
 
 export async function flushClientDiag(): Promise<void> {
@@ -127,9 +131,11 @@ export async function flushClientDiag(): Promise<void> {
 
   const entries = queue.splice(0, 40);
   const url = `${viwaTelemetryApiUrl}${DIAG_PATH}`;
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), DIAG_REQUEST_TIMEOUT_MS);
 
   try {
-    await fetch(url, {
+    const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -138,9 +144,22 @@ export async function flushClientDiag(): Promise<void> {
         entries,
       }),
       keepalive: true,
+      signal: controller.signal,
     });
+
+    if (!response.ok) {
+      throw new Error(`diag http ${response.status}`);
+    }
+
+    diagRetryCount = 0;
   } catch {
     queue = [...entries, ...queue].slice(-MAX_QUEUE);
+    if (diagRetryCount < DIAG_RETRY_LIMIT) {
+      diagRetryCount += 1;
+      scheduleFlush(DIAG_RETRY_MS);
+    }
+  } finally {
+    window.clearTimeout(timeoutId);
   }
 }
 

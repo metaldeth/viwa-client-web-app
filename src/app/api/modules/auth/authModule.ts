@@ -7,6 +7,7 @@ import {
   SendCodeResult,
 } from '../../../../types/serverInterface/clientDTO';
 import { normalizePhoneE164 } from '../../../../helpers/normalizePhoneE164';
+import { AUTH_REQUEST_TIMEOUT_MS } from '../../../../utils/authSendCode';
 
 export class AuthModule extends AbstractApiModule {
   sendCodeToPhone(phoneNumber: string) {
@@ -15,7 +16,7 @@ export class AuthModule extends AbstractApiModule {
     return this.request.post<{ phone: string }, SendCodeResult>(
       `${viwaTelemetryApiUrl}/client/auth/send-code`,
       { phone },
-      { skipAuth: true },
+      { skipAuth: true, timeout: AUTH_REQUEST_TIMEOUT_MS },
     );
   }
 
@@ -40,7 +41,7 @@ export class AuthModule extends AbstractApiModule {
     return this.request.post<CheckCodeRequest, CheckCodeResponse>(
       `${viwaTelemetryApiUrl}/client/auth/check-code`,
       body,
-      { skipAuth: true },
+      { skipAuth: true, timeout: AUTH_REQUEST_TIMEOUT_MS },
     );
   }
 

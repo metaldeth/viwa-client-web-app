@@ -10,7 +10,12 @@ import { useAppDispatch } from '../../app/hooks/store';
 import { sendCodeToPhoneThunk } from '../../state/auth/thunk';
 import AuthMarketingSection from '../../components/AuthMarketingSection';
 import PwaInstallPrompt from '../../components/PwaInstallPrompt';
-import { buildSmsAuthPath } from '../../utils/authSendCode';
+import { useOnline } from '../../hooks/useOnline';
+import {
+  AUTH_OFFLINE_MESSAGE,
+  buildSmsAuthPath,
+  getSendCodeErrorMessage,
+} from '../../utils/authSendCode';
 import { clientDiag } from '../../utils/clientDiag';
 
 const AuthPage: FC = () => {
@@ -28,6 +33,8 @@ const AuthPage: FC = () => {
     message: '',
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const online = useOnline();
 
   useEffect(() => {
     setPhoneValidation(checkPhoneValidation(unmaskedValue));
@@ -38,18 +45,47 @@ const AuthPage: FC = () => {
       return;
     }
 
+    if (!online) {
+      setSubmitError(AUTH_OFFLINE_MESSAGE);
+      return;
+    }
+
     if (isOnRequest) {
       setIsSubmitting(true);
+      setSubmitError('');
       clientDiag('auth', 'send_code_submit', {
         phone: unmaskedValue,
         machineSerial: machineSerial ?? null,
-        optimistic: true,
+        optimistic: false,
       });
-      dispatch(sendCodeToPhoneThunk(unmaskedValue));
-      navigate(buildSmsAuthPath(30, unmaskedValue, 'FLASHCALL', machineSerial), {
-        state: { optimisticSend: true },
-      });
-      clientDiag('auth', 'navigated_code_entry', { phone: unmaskedValue, channel: 'FLASHCALL' });
+      dispatch(sendCodeToPhoneThunk(unmaskedValue))
+        .unwrap()
+        .then((response) => {
+          clientDiag('auth', 'navigated_code_entry', {
+            phone: unmaskedValue,
+            channel: response.channel,
+          });
+          navigate(
+            buildSmsAuthPath(
+              response.cooldownSeconds,
+              unmaskedValue,
+              response.channel,
+              machineSerial,
+            ),
+          );
+        })
+        .catch((error: unknown) => {
+          setSubmitError(getSendCodeErrorMessage(error));
+          clientDiag(
+            'auth',
+            'send_code_rejected',
+            { phone: unmaskedValue, error: getSendCodeErrorMessage(error) },
+            'error',
+          );
+        })
+        .finally(() => {
+          setIsSubmitting(false);
+        });
     } else {
       navigate(buildSmsAuthPath(10, unmaskedValue, 'FLASHCALL', machineSerial));
     }
@@ -61,6 +97,7 @@ const AuthPage: FC = () => {
   };
 
   const showValidationError = unmaskedValue.length > 0 && !phoneValidation.isValid;
+  const statusMessage = online ? submitError : AUTH_OFFLINE_MESSAGE;
 
   return (
     <CabinetAuthShell
@@ -94,12 +131,19 @@ const AuthPage: FC = () => {
           </span>
         </div>
 
+        {statusMessage ? (
+          <p className={styles.errorBanner} role="alert" aria-live="assertive">
+            {statusMessage}
+          </p>
+        ) : null}
+
         <button
           type="submit"
           className={styles.submitButton}
-          disabled={!phoneValidation.isValid || isSubmitting}
+          disabled={!phoneValidation.isValid || isSubmitting || !online}
+          aria-busy={isSubmitting}
         >
-          Подтвердить вход
+          {isSubmitting ? 'Отправляем запрос…' : submitError ? 'Повторить' : 'Подтвердить вход'}
         </button>
 
         <PwaInstallPrompt />

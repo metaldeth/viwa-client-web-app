@@ -5,7 +5,9 @@ import {
   getFlashcallFallbackHint,
   getResendReadyLabel,
   getResendWaitingLabel,
+  AUTH_TRANSPORT_MESSAGE,
   getSendCodeErrorMessage,
+  isAuthTransportError,
   parseOtpChannel,
 } from './authSendCode';
 
@@ -44,11 +46,16 @@ describe('authSendCode', () => {
       '45 сек',
     );
     expect(getSendCodeErrorMessage({ code: 'RATE_LIMIT' })).toContain('Слишком частые');
+    expect(getSendCodeErrorMessage({ code: 'ECONNABORTED' })).toBe(AUTH_TRANSPORT_MESSAGE);
+    expect(getSendCodeErrorMessage({ code: 'ERR_NETWORK' })).toBe(AUTH_TRANSPORT_MESSAGE);
+    expect(isAuthTransportError({ code: 'INVALID_CODE', status: 401 })).toBe(false);
   });
 
   it('uses channel-specific copy', () => {
     expect(getCodeEntryTitle('FLASHCALL')).toBe('Ждём звонок');
     expect(getCodeEntryTitle('SMS')).toBe('Введите код из SMS');
+    expect(getCodeEntryTitle('FLASHCALL', 'pending')).toBe('Отправляем запрос');
+    expect(getCodeEntryTitle('SMS', 'failed')).toBe('Запрос не ушёл');
     expect(getFlashcallFallbackHint()).toBe('Не пришёл звонок?');
     expect(getResendReadyLabel('FLASHCALL')).toBe('Получить код по SMS');
     expect(getResendReadyLabel('SMS')).toBe('Запросить SMS повторно');

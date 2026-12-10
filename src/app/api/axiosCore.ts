@@ -163,10 +163,14 @@ export class AxiosCoreApi {
           );
         }
 
+        const axiosCode = typeof error.code === 'string' ? error.code : undefined;
+        const transportCode = axiosCode ?? 'ERR_NETWORK';
+
         return Promise.reject({
           ...error,
-          code: bodyCode != null ? String(bodyCode) : String(status),
-          message: String(bodyMessage ?? 'Unauthorized'),
+          code:
+            bodyCode != null ? String(bodyCode) : status != null ? String(status) : transportCode,
+          message: String(bodyMessage ?? (status != null ? 'Unauthorized' : 'Network Error')),
           retryAfterSeconds:
             typeof responseData?.retryAfterSeconds === 'number'
               ? responseData.retryAfterSeconds

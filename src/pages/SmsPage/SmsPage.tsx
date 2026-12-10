@@ -5,6 +5,7 @@ import CabinetAuthShell from '../../components/CabinetAuthShell';
 import CodeInputGroup from '../../components/CodeInputGroup/CodeInputGroup';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { getFormatPhone } from '../../helpers/getFormattedPhone';
+import { useOnline } from '../../hooks/useOnline';
 import { useTimer } from '../../hooks/useTimer';
 import { useAppDispatch, useAppSelector } from '../../app/hooks/store';
 import { selectSendCodeToPhone } from '../../state/auth/selectors';
@@ -15,12 +16,15 @@ import { checkCodeAndCreateClientThunk, sendCodeToPhoneThunk } from '../../state
 import { POST_AUTH_HOME_PATH } from '../../state/auth/navigation';
 import { clientDiag } from '../../utils/clientDiag';
 import {
+  AUTH_OFFLINE_MESSAGE,
   buildSmsAuthPath,
+  CodeEntryPhase,
   getCodeEntryTitle,
   getFlashcallFallbackHint,
   getResendReadyLabel,
   getResendWaitingLabel,
   getSendCodeErrorMessage,
+  isAuthTransportError,
   OtpChannel,
   parseOtpChannel,
   parseSendCodeApiError,
@@ -45,10 +49,13 @@ const SmsPage: FC = () => {
   const [isValidCode, setIsValidCode] = useState(true);
   const [resetVersion, setResetVersion] = useState(0);
   const [resendError, setResendError] = useState('');
+  const [isResending, setIsResending] = useState(false);
+  const [checkTransportError, setCheckTransportError] = useState('');
+  const online = useOnline();
 
   const codeInputGroupInvalidRef = useRef<() => void>();
 
-  const { currentTime, start } = useTimer();
+  const { currentTime, start, stop } = useTimer();
 
   const formattedPhone = String(phone);
   const isOnRequest = true;
@@ -74,13 +81,18 @@ const SmsPage: FC = () => {
     }
 
     if (sendCodeState.isReject) {
-      setResendError(getSendCodeErrorMessage(sendCodeState.lastError));
-      clientDiag(
-        'auth',
-        'send_code_rejected',
-        { phone, error: getSendCodeErrorMessage(sendCodeState.lastError) },
-        'error',
-      );
+      const message = getSendCodeErrorMessage(sendCodeState.lastError);
+      const parsed = parseSendCodeApiError(sendCodeState.lastError);
+      setResendError(message);
+      clientDiag('auth', 'send_code_rejected', { phone, error: message }, 'error');
+
+      if (parsed.retryAfterSeconds != null && parsed.retryAfterSeconds > 0) {
+        start(parsed.retryAfterSeconds, handleCompleteTimer);
+        setCanRequest(false);
+      } else {
+        stop();
+        setCanRequest(true);
+      }
       return;
     }
 
@@ -111,6 +123,7 @@ const SmsPage: FC = () => {
     optimisticSend,
     phone,
     sendCodeState.isLoading,
+    stop,
     sendCodeState.isReject,
     sendCodeState.lastError,
     sendCodeState.lastResult,
@@ -134,6 +147,12 @@ const SmsPage: FC = () => {
   };
 
   const handleCompleteCode = (code: string) => {
+    if (!online) {
+      setCheckTransportError(AUTH_OFFLINE_MESSAGE);
+      return;
+    }
+
+    setCheckTransportError('');
     setIsLoadRequest(true);
     clientDiag('auth', 'check_code_submit', {
       phone: formattedPhone,
@@ -166,12 +185,17 @@ const SmsPage: FC = () => {
           setIsLoadRequest(false);
         })
         .catch((error: unknown) => {
-          setIsValidCode(false);
+          const transport = isAuthTransportError(error);
+          setIsValidCode(!transport);
+          setCheckTransportError(transport ? getSendCodeErrorMessage(error) : '');
           setIsLoadRequest(false);
           clientDiag(
             'auth',
             'check_code_rejected',
-            { phone: formattedPhone, error: String(error) },
+            {
+              phone: formattedPhone,
+              error: transport ? getSendCodeErrorMessage(error) : String(error),
+            },
             'error',
           );
         });
@@ -191,17 +215,24 @@ const SmsPage: FC = () => {
   };
 
   const handleTryRequestCode = () => {
-    setCanRequest(false);
+    if (!online) {
+      setResendError(AUTH_OFFLINE_MESSAGE);
+      return;
+    }
+
     setIsValidCode(true);
     setResendError('');
-    setResetVersion((v) => v + 1);
+    setCheckTransportError('');
+    setIsResending(true);
 
     if (isOnRequest) {
       clientDiag('auth', 'resend_code_submit', { phone: formattedPhone });
       dispatch(sendCodeToPhoneThunk(formattedPhone))
         .unwrap()
         .then((response) => {
+          setResetVersion((version) => version + 1);
           setChannel(response.channel);
+          setCanRequest(false);
           start(response.cooldownSeconds, handleCompleteTimer);
           navigate(
             buildSmsAuthPath(
@@ -224,12 +255,30 @@ const SmsPage: FC = () => {
           }
 
           setCanRequest(true);
+        })
+        .finally(() => {
+          setIsResending(false);
         });
     }
   };
 
+  const sendPhase: CodeEntryPhase =
+    isResending || (optimisticSend && sendCodeState.isLoading)
+      ? 'pending'
+      : resendError
+        ? 'failed'
+        : 'ready';
+
   const renderDescription = () => {
     const formatted = phone ? getFormatPhone(phone, true) : '';
+
+    if (sendPhase === 'pending') {
+      return <>Отправляем запрос на сервер. Звонок и SMS ещё не заказаны.</>;
+    }
+
+    if (sendPhase === 'failed') {
+      return <>Сервер не подтвердил отправку. Повторите запрос.</>;
+    }
 
     if (channel === 'SMS') {
       return (
@@ -247,14 +296,17 @@ const SmsPage: FC = () => {
     );
   };
 
-  const resendLabel = canRequest
-    ? getResendReadyLabel(channel)
-    : getResendWaitingLabel(currentTime, channel);
+  const resendLabel =
+    sendPhase === 'pending'
+      ? 'Отправляем запрос…'
+      : canRequest
+        ? getResendReadyLabel(channel)
+        : getResendWaitingLabel(currentTime, channel);
 
   return (
     <CabinetAuthShell
       eyebrow={channelEyebrow}
-      title={getCodeEntryTitle(channel)}
+      title={getCodeEntryTitle(channel, sendPhase)}
       description={renderDescription()}
       mainLayout="scroll"
     >
@@ -279,6 +331,7 @@ const SmsPage: FC = () => {
                 exit={{ opacity: 0, y: -8 }}
               >
                 <Loader view="primary" />
+                <span className={styles.resendHint}>Проверяем код…</span>
               </motion.div>
             ) : null}
           </AnimatePresence>
@@ -287,6 +340,18 @@ const SmsPage: FC = () => {
         {!isValidCode ? (
           <p className={styles.errorBanner} role="alert" aria-live="assertive">
             Неверный код. Проверьте цифры и попробуйте снова.
+          </p>
+        ) : null}
+
+        {!online ? (
+          <p className={styles.errorBanner} role="alert" aria-live="assertive">
+            {AUTH_OFFLINE_MESSAGE}
+          </p>
+        ) : null}
+
+        {checkTransportError ? (
+          <p className={styles.errorBanner} role="alert" aria-live="assertive">
+            {checkTransportError}
           </p>
         ) : null}
 
@@ -315,8 +380,8 @@ const SmsPage: FC = () => {
                   styles.resendButton,
                   !canRequest && styles.resendButtonWaiting,
                 )}
-                onClick={canRequest ? handleTryRequestCode : undefined}
-                disabled={!canRequest}
+                onClick={canRequest && sendPhase !== 'pending' ? handleTryRequestCode : undefined}
+                disabled={!canRequest || sendPhase === 'pending' || !online}
                 aria-live="polite"
               >
                 {resendLabel}
